@@ -288,7 +288,7 @@
 
 - id: warehouse_heat_morning_headsup
   alias: Warehouse Climate — Daily Forecast
-  description: 7am daily forecast post; tiered messaging (chilly/comfortable/warm) based on forecast peak temperature
+  description: 7am daily forecast post; tiered messaging (freezing/cold/cool/comfortable/warm) based on forecast peak, plus winter callouts (snow, wintry mix, wind, wind chill, overnight freeze)
   triggers:
   - trigger: time
     at: "07:00:00"
@@ -300,23 +300,38 @@
       entity_id: weather.forecast_home
     response_variable: weather_response
   - variables:
-      forecast_today: >
+      forecast_next_24h: >
         {% set entries = weather_response['weather.forecast_home'].forecast | default([]) %}
-        {% set today = now().date() %}
+        {% set start = now().replace(minute=0, second=0, microsecond=0) %}
+        {% set end = start + timedelta(hours=24) %}
         {% set ns = namespace(items=[]) %}
         {% for e in entries %}
-          {% set dt = e.datetime | as_datetime %}
-          {% if dt.date() == today and dt.hour >= 9 and dt.hour <= 20 %}
-            {% set ns.items = ns.items + [{'temp': e.temperature | float(0), 'humidity': e.humidity | float(0), 'hour': dt.hour}] %}
+          {% set dt = e.datetime | as_datetime | as_local %}
+          {% if dt >= start and dt < end %}
+            {% set ns.items = ns.items + [{
+              'temp': e.temperature | float(0),
+              'humidity': e.humidity | float(0),
+              'wind': e.wind_speed | default(0) | float(0),
+              'condition': e.condition | default(''),
+              'hour': dt.hour,
+              'today': dt.date() == now().date()
+            }] %}
           {% endif %}
         {% endfor %}
         {{ ns.items }}
+      forecast_today: >
+        {{ forecast_next_24h | selectattr('today') | selectattr('hour', 'ge', 9) | selectattr('hour', 'le', 20) | list }}
+      forecast_overnight: >
+        {{ forecast_next_24h | rejectattr('today') | list + (forecast_next_24h | selectattr('today') | selectattr('hour', 'gt', 20) | list) }}
       peak_temp: >
         {% set temps = forecast_today | map(attribute='temp') | list %}
         {{ (temps | max | round(0) | int) if temps else 0 }}
       peak_hour: >
         {% set sorted = forecast_today | sort(attribute='temp', reverse=true) | list %}
         {{ sorted[0].hour if sorted else 0 }}
+      day_low: >
+        {% set temps = forecast_today | map(attribute='temp') | list %}
+        {{ (temps | min | round(0) | int) if temps else 0 }}
       peak_dewpoint: >
         {% set ns = namespace(best=-1000) %}
         {% for e in forecast_today %}
@@ -327,47 +342,76 @@
           {% if dp_f > ns.best %}{% set ns.best = dp_f %}{% endif %}
         {% endfor %}
         {{ (ns.best | round(0) | int) if forecast_today else 0 }}
-  - choose:
-    - conditions:
-      - condition: template
-        value_template: "{{ peak_temp >= 80 }}"
-      sequence:
-      - action: notify.make_nashville
-        data:
-          target: "#climate-feed"
-          message: |
-            :sun_with_face: *Heads up — it's going to be warm today*
-            Forecast peak: *{{ peak_temp }}°F* (dewpoint {{ peak_dewpoint }}°F) around {{ (peak_hour % 12) if (peak_hour % 12) != 0 else 12 }}{{ 'am' if peak_hour < 12 else 'pm' }}.
-            The warehouse usually runs warmer than outside. Dress light, bring water, plan breaks.
-          data:
-            username: Climate Watch
-            icon: sun_with_face
-    - conditions:
-      - condition: template
-        value_template: "{{ peak_temp >= 65 and peak_temp < 80 }}"
-      sequence:
-      - action: notify.make_nashville
-        data:
-          target: "#climate-feed"
-          message: |
-            :sun_with_face: *Today's forecast: peak around {{ peak_temp }}°F (dewpoint {{ peak_dewpoint }}°F)*
-            Comfortable conditions in the warehouse.
-          data:
-            username: Climate Watch
-            icon: sun_with_face
-    - conditions:
-      - condition: template
-        value_template: "{{ peak_temp > 0 and peak_temp < 65 }}"
-      sequence:
-      - action: notify.make_nashville
-        data:
-          target: "#climate-feed"
-          message: |
-            :cold_face: *Today's forecast: peak around {{ peak_temp }}°F (dewpoint {{ peak_dewpoint }}°F)*
-            Chilly day ahead — layer up if you're stopping by.
-          data:
-            username: Climate Watch
-            icon: cold_face
+      min_wind_chill: >
+        {% set ns = namespace(low=1000) %}
+        {% for e in forecast_today %}
+          {% if e.temp <= 50 and e.wind >= 3 %}
+            {% set v = e.wind ** 0.16 %}
+            {% set wc = 35.74 + 0.6215 * e.temp - 35.75 * v + 0.4275 * e.temp * v %}
+          {% else %}
+            {% set wc = e.temp %}
+          {% endif %}
+          {% if wc < ns.low %}{% set ns.low = wc %}{% endif %}
+        {% endfor %}
+        {{ (ns.low | round(0) | int) if forecast_today else 0 }}
+      max_wind: >
+        {% set winds = forecast_today | map(attribute='wind') | list %}
+        {{ (winds | max | round(0) | int) if winds else 0 }}
+      overnight_low: >
+        {% set sorted = forecast_overnight | sort(attribute='temp') | list %}
+        {{ sorted[0] if sorted else none }}
+      snow_at: >
+        {{ (forecast_next_24h | selectattr('condition', 'eq', 'snowy') | list | first) | default(none) }}
+      mix_at: >
+        {{ (forecast_next_24h | selectattr('condition', 'eq', 'snowy-rainy') | list | first) | default(none) }}
+      tier: "{{ 'warm' if peak_temp >= 80 else 'comfortable' if peak_temp >= 65 else 'cool' if peak_temp >= 50 else 'cold' if peak_temp > 32 else 'freezing' }}"
+  - condition: template
+    value_template: "{{ forecast_today | length > 0 }}"
+  - action: notify.make_nashville
+    data:
+      target: "#climate-feed"
+      data:
+        username: Climate Watch
+        icon: >
+          {{ {'warm': 'sun_with_face', 'comfortable': 'sun_with_face', 'cool': 'coat', 'cold': 'cold_face', 'freezing': 'snowflake'}[tier] }}
+      message: |
+        {% macro fmt_hour(e) -%}
+        {{ (e.hour % 12) if (e.hour % 12) != 0 else 12 }}{{ 'am' if e.hour < 12 else 'pm' }}{{ '' if e.today else ' tomorrow' }}
+        {%- endmacro -%}
+        {% if tier == 'warm' -%}
+        :sun_with_face: *Heads up — it's going to be warm today*
+        Forecast peak: *{{ peak_temp }}°F* (dewpoint {{ peak_dewpoint }}°F) around {{ fmt_hour({'hour': peak_hour, 'today': true}) }}.
+        The warehouse usually runs warmer than outside. Dress light, bring water, plan breaks.
+        {%- elif tier == 'comfortable' -%}
+        :sun_with_face: *Today's forecast: peak around {{ peak_temp }}°F (dewpoint {{ peak_dewpoint }}°F)*
+        Comfortable conditions in the warehouse.
+        {%- elif tier == 'cool' -%}
+        :coat: *Today's forecast: cool, peak around {{ peak_temp }}°F (low {{ day_low }}°F)*
+        Cool in the warehouse. Bring a layer.
+        {%- elif tier == 'cold' -%}
+        :cold_face: *Today's forecast: cold, peak around {{ peak_temp }}°F (low {{ day_low }}°F)*
+        The warehouse is slow to warm up, so dress warm. Glues, epoxies, and finishes cure slowly below about 50°F.
+        {%- else -%}
+        :snowflake: *Today's forecast: below freezing all day, peak {{ peak_temp }}°F (low {{ day_low }}°F)*
+        Bundle up. Keep exterior doors closed and watch for ice outside.
+        {%- endif %}
+        {% if mix_at -%}
+        :ice_cube: Wintry mix possible around {{ fmt_hour(mix_at) }}. Roads and the parking lot may be slick.
+        {% endif -%}
+        {% if snow_at -%}
+        :snowflake: Snow possible around {{ fmt_hour(snow_at) }}. Check road conditions before heading in.
+        {% endif -%}
+        {% if min_wind_chill < 40 and min_wind_chill <= day_low - 5 -%}
+        :wind_blowing_face: Wind chill as low as {{ min_wind_chill }}°F during the day.
+        {% endif -%}
+        {% if max_wind >= 20 -%}
+        :dash: Windy, sustained winds up to {{ max_wind }} mph. Keep a hand on doors and large sheet goods.
+        {% endif -%}
+        {% if overnight_low and overnight_low.temp <= 20 -%}
+        :thermometer: Hard freeze tonight, low {{ overnight_low.temp | round(0) | int }}°F around {{ fmt_hour(overnight_low) }}. Shut exterior doors on your way out, and don't leave water-based paints or glues in your car.
+        {% elif overnight_low and overnight_low.temp <= 32 -%}
+        :thermometer: Freezing tonight, low {{ overnight_low.temp | round(0) | int }}°F around {{ fmt_hour(overnight_low) }}. Shut exterior doors on your way out.
+        {% endif -%}
   mode: single
 
 - id: warehouse_heat_hourly_status
