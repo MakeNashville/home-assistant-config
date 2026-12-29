@@ -9,7 +9,8 @@
   conditions:
     - condition: template
       value_template: >
-        {{ trigger.json.config.action == 'event.published' }}
+        {{ trigger.json.config.action == 'event.published'
+           and (trigger.json.api_url | default('', true) | string).startswith('https://www.eventbriteapi.com/') }}
   actions:
     - variables:
         api_url: "{{ trigger.json.api_url }}"
