@@ -58,7 +58,7 @@
         trigger.platform == 'numeric_state'
       ) %}
 
-      {{ cooldown_ok and (allowed_non_temp or valid_temp_change) }}
+      {{ allowed_non_temp or (cooldown_ok and valid_temp_change) }}
 
   actions:
   - action: notify.make_nashville
@@ -85,7 +85,7 @@
         {% endif -%}
         {% endfor -%}
         {% if ns.count == 0 %}:warning: No sensors found — check the facilities_pulse label{% endif -%}
-        :partly_sunny: {{ "%.1f°F"|format(state_attr('weather.forecast_home','temperature')|float(0)) }}  {{ "%-17s"|format('Outside') }} {{ state_attr('weather.forecast_home','humidity')|int }}%
+        :partly_sunny: {{ "%.1f°F"|format(state_attr('weather.forecast_home','temperature')|float(0)) }}  {{ "%-17s"|format('Outside') }} {{ state_attr('weather.forecast_home','humidity')|int(0) }}%
 
         *:gear: Systems*
         {% set pwr = states('sensor.total_power_alarm_power_failure_alarm') | lower -%}
@@ -101,7 +101,7 @@
         {{ aq_icon }} Air Quality: {{ aq }}
         CO₂: {{ states('sensor.air_quality_carbon_dioxide') }} ppm  |  VOC: {{ states('sensor.air_quality_voc_index') }}  |  PM2.5: {{ states('sensor.air_quality_pm2_5') | float(0) | round(1) }} ug/m3
   mode: queued
-  max: 2
+  max: 10
 
 - id: facilities_pulse_power_outage
   alias: Facilities Pulse — Power Outage
@@ -205,7 +205,7 @@
         {% endif -%}
         {% endfor -%}
         {% if ns.count == 0 %}:warning: No sensors found — check the facilities_pulse label{% endif -%}
-        :partly_sunny: {{ "%.1f°F"|format(state_attr('weather.forecast_home','temperature')|float(0)) }}  {{ "%-17s"|format('Outside') }} {{ state_attr('weather.forecast_home','humidity')|int }}%
+        :partly_sunny: {{ "%.1f°F"|format(state_attr('weather.forecast_home','temperature')|float(0)) }}  {{ "%-17s"|format('Outside') }} {{ state_attr('weather.forecast_home','humidity')|int(0) }}%
 
         *:gear: Systems*
         {% set pwr = states('sensor.total_power_alarm_power_failure_alarm') | lower -%}

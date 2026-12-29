@@ -300,6 +300,7 @@
     trigger: state
     from:
     - running
+    - pause
   - entity_id:
     - sensor.pineapple_print_status
     to:
@@ -309,6 +310,7 @@
     trigger: state
     from:
     - printing
+    - paused
   actions:
   - variables:
       printer: '{{ trigger.entity_id.split("_")[0].split(".")[1] }}'
@@ -385,6 +387,11 @@
       icon_emoji: ":{{ icon_name }}:"
       blocks: "{{ blocks }}"
       thread_ts: "{{ thread_ts }}"
+  - action: input_text.set_value
+    target:
+      entity_id: "input_text.{{ printer }}_slack_thread_ts"
+    data:
+      value: ""
   mode: parallel
   max: 4
 - id: 'hms_error_alert'
